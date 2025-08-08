@@ -1,0 +1,331 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Football Team Analysis</title>
+    <script src="https://cdn.jsdelivr.net/pyodide/v0.23.4/full/pyodide.js"></script>
+    <style>
+        body {
+            font-family: Arial, sans-serif;
+            margin: 20px;
+            max-width: 800px;
+            margin-left: auto;
+            margin-right: auto;
+        }
+        .input-section, .output-section {
+            margin-bottom: 20px;
+        }
+        .input-section label {
+            display: block;
+            margin: 10px 0 5px;
+        }
+        .input-section input, .input-section button {
+            margin: 5px;
+            padding: 5px;
+        }
+        table {
+            width: 100%;
+            border-collapse: collapse;
+            margin: 20px 0;
+        }
+        th, td {
+            border: 1px solid #ccc;
+            padding: 8px;
+            text-align: center;
+        }
+        th {
+            background-color: #f2f2f2;
+        }
+        canvas {
+            max-width: 100%;
+        }
+        .error {
+            color: red;
+        }
+    </style>
+</head>
+<body>
+    <h1>Football Team Analysis</h1>
+    <div class="input-section">
+        <h2>Enter Team Data</h2>
+        <label>Team A Name (or press Enter for 'Team A'):</label>
+        <input type="text" id="teamAName" placeholder="Team A">
+        <label>Number of Entries for Team A (1-20):</label>
+        <input type="number" id="teamAEntries" min="1" max="20">
+        <button onclick="collectTeamAData()">Add Team A Data</button>
+        <div id="teamAInputs"></div>
+
+        <label>Team B Name (or press Enter for 'Team B'):</label>
+        <input type="text" id="teamBName" placeholder="Team B">
+        <label>Number of Entries for Team B (1-20):</label>
+        <input type="number" id="teamBEntries" min="1" max="20">
+        <button onclick="collectTeamBData()">Add Team B Data</button>
+        <div id="teamBInputs"></div>
+
+        <button onclick="runAnalysis()" disabled id="analyzeButton">Analyze Data</button>
+    </div>
+    <div class="output-section">
+        <h2>Results</h2>
+        <div id="collectedData"></div>
+        <div id="averages"></div>
+        <div id="predictions"></div>
+        <div id="matchup"></div>
+        <canvas id="plotCanvas"></canvas>
+        <div id="error" class="error"></div>
+    </div>
+
+    <script type="text/python" id="pythonCode">
+import pandas as pd
+import numpy as np
+from sklearn.linear_model import LinearRegression
+from sklearn.preprocessing import StandardScaler
+import matplotlib.pyplot as plt
+import js
+from pyodide.ffi import create_proxy
+
+# Global data storage
+all_data = pd.DataFrame(columns=['Nome', 'Finalizações no Primeiro Tempo', 'Escanteios no Primeiro Tempo',
+                                 'Finalizações Sofridas no Primeiro Tempo', 'Escanteios Sofridas no Primeiro Tempo', 'Partida'])
+
+def clear_outputs():
+    js.document.getElementById("collectedData").innerHTML = ""
+    js.document.getElementById("averages").innerHTML = ""
+    js.document.getElementById("predictions").innerHTML = ""
+    js.document.getElementById("matchup").innerHTML = ""
+    js.document.getElementById("error").innerHTML = ""
+    plt.clf()
+
+def validate_input(value, field_name):
+    try:
+        val = float(value)
+        if val < 0:
+            js.document.getElementById("error").innerHTML = f"{field_name} cannot be negative."
+            return None
+        return val
+    except ValueError:
+        js.document.getElementById("error").innerHTML = f"Invalid input for {field_name}. Please enter a valid number."
+        return None
+
+def collect_team_data(team_name, num_entries, entry_data, team_id):
+    global all_data
+    clear_outputs()
+    dados = {
+        'Nome': [],
+        'Finalizações no Primeiro Tempo': [],
+        'Escanteios no Primeiro Tempo': [],
+        'Finalizações Sofridas no Primeiro Tempo': [],
+        'Escanteios Sofridas no Primeiro Tempo': [],
+        'Partida': []
+    }
+    partida_num = 1
+    for i in range(num_entries):
+        prefix = f"{team_id}_{i}_"
+        finalizacoes = validate_input(entry_data.get(prefix + "finalizacoes"), "Finalizações no Primeiro Tempo")
+        if finalizacoes is None: return False
+        escanteios = validate_input(entry_data.get(prefix + "escanteios"), "Escanteios no Primeiro Tempo")
+        if escanteios is None: return False
+        finalizacoes_sofridas = validate_input(entry_data.get(prefix + "finalizacoes_sofridas"), "Finalizações Sofridas no Primeiro Tempo")
+        if finalizacoes_sofridas is None: return False
+        escanteios_sofridos = validate_input(entry_data.get(prefix + "escanteios_sofridos"), "Escanteios Sofridas no Primeiro Tempo")
+        if escanteios_sofridos is None: return False
+
+        dados['Nome'].append(team_name)
+        dados['Finalizações no Primeiro Tempo'].append(finalizacoes)
+        dados['Escanteios no Primeiro Tempo'].append(escanteios)
+        dados['Finalizações Sofridas no Primeiro Tempo'].append(finalizacoes_sofridas)
+        dados['Escanteios Sofridas no Primeiro Tempo'].append(escanteios_sofridos)
+        dados['Partida'].append(partida_num)
+        partida_num += 1
+
+    team_df = pd.DataFrame(dados)
+    all_data = pd.concat([all_data, team_df], ignore_index=True)
+    return True
+
+def calcular_medias(df):
+    medias = df.groupby('Nome')[['Finalizações no Primeiro Tempo', 'Escanteios no Primeiro Tempo',
+                                 'Finalizações Sofridas no Primeiro Tempo', 'Escanteios Sofridas no Primeiro Tempo']].mean()
+    js.document.getElementById("averages").innerHTML = "<h3>Average Statistics per Team</h3>" + medias.to_html()
+    return medias
+
+def prever_proxima_partida(df):
+    previsoes = []
+    scaler = StandardScaler()
+
+    for nome in df['Nome'].unique():
+        df_time = df[df['Nome'] == nome].copy()
+        df_time['Partida'] = df_time['Partida'].values
+        X = df_time[['Partida']].values
+        time_previsoes = {'Nome': nome}
+
+        for stat in ['Finalizações no Primeiro Tempo', 'Escanteios no Primeiro Tempo',
+                     'Finalizações Sofridas no Primeiro Tempo', 'Escanteios Sofridas no Primeiro Tempo']:
+            y = df_time[stat].values
+            if len(X) < 2:
+                time_previsoes[stat] = int(round(y[-1])) if len(y) > 0 else 0
+                continue
+
+            X_scaled = scaler.fit_transform(X)
+            model = LinearRegression()
+            model.fit(X_scaled, y)
+
+            proxima_partida = np.array([[df_time['Partida'].max() + 1]])
+            proxima_partida_scaled = scaler.transform(proxima_partida)
+            previsao = model.predict(proxima_partida_scaled)[0]
+            time_previsoes[stat] = max(0, int(round(previsao)))
+
+        previsoes.append(time_previsoes)
+
+    return pd.DataFrame(previsoes)
+
+def prever_confronto(df, medias):
+    times = df['Nome'].unique()
+    if len(times) != 2:
+        js.document.getElementById("error").innerHTML = "Error: Exactly two teams are required to predict a matchup."
+        return None
+
+    time_a, time_b = times
+    confronto = {
+        'Time': [time_a, time_b],
+        'Finalizações no Primeiro Tempo': [0, 0],
+        'Escanteios no Primeiro Tempo': [0, 0],
+        'Finalizações Sofridas no Primeiro Tempo': [0, 0],
+        'Escanteios Sofridos no Primeiro Tempo': [0, 0]
+    }
+
+    for i, time in enumerate([time_a, time_b]):
+        adversario = time_b if time == time_a else time_a
+        confronto['Finalizações no Primeiro Tempo'][i] = max(0, int(round(
+            (medias.loc[time, 'Finalizações no Primeiro Tempo'] +
+             medias.loc[adversario, 'Finalizações Sofridas no Primeiro Tempo']) / 2
+        )))
+        confronto['Escanteios no Primeiro Tempo'][i] = max(0, int(round(
+            (medias.loc[time, 'Escanteios no Primeiro Tempo'] +
+             medias.loc[adversario, 'Escanteios Sofridas no Primeiro Tempo']) / 2
+        )))
+        confronto['Finalizações Sofridas no Primeiro Tempo'][i] = max(0, int(round(
+            (medias.loc[time, 'Finalizações Sofridas no Primeiro Tempo'] +
+             medias.loc[adversario, 'Finalizações no Primeiro Tempo']) / 2
+        )))
+        confronto['Escanteios Sofridos no Primeiro Tempo'][i] = max(0, int(round(
+            (medias.loc[time, 'Escanteios Sofridas no Primeiro Tempo'] +
+             medias.loc[adversario, 'Escanteios no Primeiro Tempo']) / 2
+        )))
+
+    return pd.DataFrame(confronto)
+
+async def main():
+    global all_data
+    js.document.getElementById("collectedData").innerHTML = "<h3>Collected Data</h3>" + all_data.to_html(index=False)
+    
+    medias = calcular_medias(all_data)
+    
+    previsoes_df = prever_proxima_partida(all_data)
+    js.document.getElementById("predictions").innerHTML = "<h3>Predictions for Next Match</h3>" + previsoes_df[['Nome', 'Finalizações no Primeiro Tempo', 'Escanteios no Primeiro Tempo',
+                                                                                                           'Finalizações Sofridas no Primeiro Tempo', 'Escanteios Sofridas no Primeiro Tempo']].to_html(index=False)
+    
+    confronto_df = prever_confronto(all_data, medias)
+    if confronto_df is not None:
+        js.document.getElementById("matchup").innerHTML = "<h3>Predicted Matchup</h3>" + confronto_df.to_html(index=False)
+    
+    plt.figure(figsize=(10, 6))
+    medias.plot(kind='bar')
+    plt.title('Average Statistics per Team')
+    plt.ylabel('Values')
+    plt.xticks(rotation=45)
+    plt.tight_layout()
+    
+    canvas = js.document.getElementById("plotCanvas")
+    plt.show(canvas=canvas)
+
+main_proxy = create_proxy(main)
+    </script>
+
+    <script>
+        let pyodide;
+        let teamAData = [];
+        let teamBData = [];
+        let teamAName = "";
+        let teamBName = "";
+
+        async function loadPyodideAndRun() {
+            pyodide = await loadPyodide();
+            await pyodide.loadPackage(['pandas', 'numpy', 'scikit-learn', 'matplotlib']);
+            await pyodide.runPythonAsync(document.getElementById("pythonCode").text);
+        }
+
+        function generateInputFields(teamId, numEntries) {
+            const container = document.getElementById(`${teamId}Inputs`);
+            container.innerHTML = "";
+            for (let i = 0; i < numEntries; i++) {
+                const div = document.createElement("div");
+                div.innerHTML = `
+                    <h3>Match ${i + 1}</h3>
+                    <label>Shots in First Half:</label><input type="number" id="${teamId}_${i}_finalizacoes" min="0" step="0.1"><br>
+                    <label>Corners in First Half:</label><input type="number" id="${teamId}_${i}_escanteios" min="0" step="0.1"><br>
+                    <label>Shots Conceded in First Half:</label><input type="number" id="${teamId}_${i}_finalizacoes_sofridas" min="0" step="0.1"><br>
+                    <label>Corners Conceded in First Half:</label><input type="number" id="${teamId}_${i}_escanteios_sofridos" min="0" step="0.1"><br>
+                `;
+                container.appendChild(div);
+            }
+            document.getElementById("analyzeButton").disabled = !(teamAData.length > 0 && teamBData.length > 0);
+        }
+
+        function collectTeamAData() {
+            const name = document.getElementById("teamAName").value.trim() || "Team A";
+            const numEntries = parseInt(document.getElementById("teamAEntries").value);
+            if (isNaN(numEntries) || numEntries < 1 || numEntries > 20) {
+                document.getElementById("error").innerHTML = "Please enter a number between 1 and 20 for Team A entries.";
+                return;
+            }
+            teamAName = name;
+            generateInputFields("teamA", numEntries);
+            teamAData = new Array(numEntries).fill(null);
+        }
+
+        function collectTeamBData() {
+            const name = document.getElementById("teamBName").value.trim() || "Team B";
+            const numEntries = parseInt(document.getElementById("teamBEntries").value);
+            if (isNaN(numEntries) || numEntries < 1 || numEntries > 20) {
+                document.getElementById("error").innerHTML = "Please enter a number between 1 and 20 for Team B entries.";
+                return;
+            }
+            teamBName = name;
+            generateInputFields("teamB", numEntries);
+            teamBData = new Array(numEntries).fill(null);
+        }
+
+        async function runAnalysis() {
+            document.getElementById("error").innerHTML = "";
+            let entryData = {};
+            
+            for (let i = 0; i < teamAData.length; i++) {
+                entryData[`teamA_${i}_finalizacoes`] = document.getElementById(`teamA_${i}_finalizacoes`).value;
+                entryData[`teamA_${i}_escanteios`] = document.getElementById(`teamA_${i}_escanteios`).value;
+                entryData[`teamA_${i}_finalizacoes_sofridas`] = document.getElementById(`teamA_${i}_finalizacoes_sofridas`).value;
+                entryData[`teamA_${i}_escanteios_sofridos`] = document.getElementById(`teamA_${i}_escanteios_sofridos`).value;
+            }
+            const successA = await pyodide.runPythonAsync(`
+                collect_team_data('${teamAName}', ${teamAData.length}, ${JSON.stringify(entryData)}, 'teamA')
+            `);
+            if (!successA) return;
+
+            entryData = {};
+            for (let i = 0; i < teamBData.length; i++) {
+                entryData[`teamB_${i}_finalizacoes`] = document.getElementById(`teamB_${i}_finalizacoes`).value;
+                entryData[`teamB_${i}_escanteios`] = document.getElementById(`teamB_${i}_escanteios`).value;
+                entryData[`teamB_${i}_finalizacoes_sofridas`] = document.getElementById(`teamB_${i}_finalizacoes_sofridas`).value;
+                entryData[`teamB_${i}_escanteios_sofridos`] = document.getElementById(`teamB_${i}_escanteios_sofridos`).value;
+            }
+            const successB = await pyodide.runPythonAsync(`
+                collect_team_data('${teamBName}', ${teamBData.length}, ${JSON.stringify(entryData)}, 'teamB')
+            `);
+            if (!successB) return;
+
+            await pyodide.runPythonAsync(`main_proxy()`);
+        }
+
+        loadPyodideAndRun();
+    </script>
+</body>
+</html>
